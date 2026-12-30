@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Rede FTTx</title><meta name="theme-color" content="#0b4f9c">
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icone.svg">
+<script>
+// COLE AQUI os dados do seu projeto Firebase (mantenha as aspas)
+window.CONFIG = {
+  apiKey: "AIzaSyDidLPXj8OYAelbxsIHDORE73HIKa-1ERs",
+  authDomain: "linkizi-cto.firebaseapp.com",
+  projectId: "linkizi-cto",
+  appId: "1:1097502022202:web:4b9ad60d5d8e41cdbb3303"
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js')
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.0.0"></script>
+<style type="text/tailwindcss">
+body{@apply bg-slate-100 text-slate-900;}
+input,select,textarea{@apply w-full rounded-lg border border-slate-300 bg-white p-3;}
+button{@apply min-h-12 rounded-lg px-4 font-semibold disabled:opacity-50;}
+.btn{@apply bg-blue-800 text-white;}
+.sec{@apply border border-slate-300 bg-white;}
+.card{@apply block w-full rounded-xl bg-white p-4 text-left border border-slate-200;}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.4/babel.min.js"></script>
+</head><body><div id="root">Carregando…</div>
+<script type="text/babel" data-type="module" data-presets="react">
+import React,{useEffect,useState} from 'https://esm.sh/react@18.3.1'
+import {createRoot} from 'https://esm.sh/react-dom@18.3.1/client'
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js'
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js'
+import {initializeFirestore,persistentLocalCache,persistentMultipleTabManager,doc,collection,runTransaction,writeBatch,serverTimestamp,onSnapshot,query,orderBy,limit} from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js'
+const CONFIG=window.CONFIG
+const app=initializeApp(CONFIG)
+const auth=getAuth(app)
+const db=initializeFirestore(app,{localCache:persistentLocalCache({tabManager:persistentMultipleTabManager()})})
+const hist=(u,texto)=>{const ref=doc(collection(db,'historico'));return [ref,{texto,uid:u.uid,tecnico:u.nome,em:serverTimestamp()}]}
+
+// Cadastro comum: funciona offline e sempre gera histórico
+function salvar(u,col,id,dados,texto){
+  const b=writeBatch(db),[h,v]=hist(u,texto),ref=id?doc(db,col,id):doc(collection(db,col))
+  b.set(ref,{...dados,hist:h.id},{merge:true}); b.set(h,v); return b.commit()
+}
+function excluir(u,col,id,texto){
+  const b=writeBatch(db),[h,v]=hist(u,texto); b.delete(doc(db,col,id)); b.set(h,v); return b.commit()
+}
+// Nova CTO: o ID do documento impede identificação repetida no condomínio
+function criarCto(u,dados){
+  const ref=doc(db,'ctos',dados.condId+'__'+dados.codigo.replaceAll('/','-'))
+  return runTransaction(db,async t=>{
+    if((await t.get(ref)).exists()) throw Error('Já existe essa CTO neste condomínio.')
+    const [h,v]=hist(u,'Criou '+dados.codigo); t.set(ref,{...dados,portas:{},hist:h.id}); t.set(h,v)
+  })
+}
+// Porta: transação (exige internet). versao evita sobrescrever o trabalho de outro técnico.
+function salvarPorta(u,ctoId,n,versao,nova){
+  return runTransaction(db,async t=>{
+    const ref=doc(db,'ctos',ctoId), c=(await t.get(ref)).data(), antes=c.portas[n]||{}
+    if((antes.v||0)!==versao) throw Error('A porta foi alterada por outra pessoa. Abra novamente.')
+    const cod=nova.codigo?.trim().toUpperCase().replaceAll('/','-')||''
+    if(nova.status==='ocupada'){
+      if(!cod||!nova.nome?.trim()) throw Error('Informe nome e código do cliente.')
+      const s=await t.get(doc(db,'clientes',cod))
+      if(s.exists()&&(s.data().ctoId!==ctoId||s.data().porta!==n)) throw Error('Este cliente já está em outra porta.')
+    }
+    if(antes.codigo&&antes.codigo!==cod) t.delete(doc(db,'clientes',antes.codigo))
+    if(cod&&nova.status==='ocupada') t.set(doc(db,'clientes',cod),{ctoId,porta:n})
+    const dados=nova.status==='ocupada'?{...nova,codigo:cod,tecnico:u.nome}:{status:nova.status}
+    const [h,v]=hist(u,`${c.codigo} porta ${n}: ${antes.status||'livre'}${antes.nome?' ('+antes.nome+')':''} → ${nova.status}${dados.nome?' ('+dados.nome+')':''}`)
+    t.update(ref,{['portas.'+n]:{...dados,v:versao+1},hist:h.id}); t.set(h,v)
+  })
+}
+
+
+const COR={livre:'bg-green-600',ocupada:'bg-red-600',manutencao:'bg-yellow-500',desativada:'bg-slate-400',reservada:'bg-violet-600'}
+const NOME={livre:'Livre',ocupada:'Ocupada',manutencao:'Manutenção',desativada:'Desativada',reservada:'Reservada'}
+const CONDO=[['nome','Nome'],['endereco','Endereço'],['numero','Número'],['bairro','Bairro'],['cidade','Cidade'],['cep','CEP'],['lat','Latitude'],['lng','Longitude'],['obs','Observações']]
+const CTO=[['codigo','Identificação (ex.: CTO-001)'],['local','Localização física'],['capacidade','Capacidade'],['fabricante','Fabricante'],['instalacao','Data de instalação','date'],['lat','Latitude'],['lng','Longitude'],['obs','Observações']]
+const CLIENTE=[['nome','Nome do cliente'],['codigo','Código do cliente'],['endereco','Endereço'],['os','OS (opcional)'],['data','Data de ativação','date'],['obs','Observações']]
+const falha=e=>alert(e.code==='permission-denied'?'Sem permissão para isso.':e.code==='unavailable'?'Sem internet: alterar portas e criar CTO exigem conexão.':e.message)
+const portas=c=>Array.from({length:+c.capacidade},(_,i)=>({n:i+1,status:'livre',...c.portas[i+1]}))
+
+function useLista(q){const [l,set]=useState([]);useEffect(()=>onSnapshot(q(),s=>set(s.docs.map(d=>({id:d.id,...d.data()}))),falha),[]);return l}
+
+function Form({campos,inicial={},onSalvar,onFechar}){
+  const [f,set]=useState(inicial)
+  const gps=()=>navigator.geolocation.getCurrentPosition(p=>set(a=>({...a,lat:p.coords.latitude,lng:p.coords.longitude})),()=>alert('GPS indisponível.'),{enableHighAccuracy:true})
+  return <form className="card space-y-3" onSubmit={e=>{e.preventDefault();onSalvar(f)}}>
+    {campos.map(([k,r,t])=><label key={k} className="block text-sm">{r}
+      {k==='capacidade'?<select required value={f[k]||''} onChange={e=>set({...f,[k]:e.target.value})}><option value="">Escolha</option>{[8,16,24].map(n=><option key={n}>{n}</option>)}</select>
+      :<input type={t||'text'} required={['nome','codigo','endereco'].includes(k)} readOnly={k==='codigo'&&!!inicial.id} value={f[k]||''} onChange={e=>set({...f,[k]:e.target.value})}/>}</label>)}
+    {campos.some(c=>c[0]==='lat')&&<button type="button" className="sec w-full" onClick={gps}>Usar GPS do celular</button>}
+    <div className="grid grid-cols-2 gap-2"><button type="button" className="sec" onClick={onFechar}>Cancelar</button><button className="btn">Salvar</button></div>
+  </form>
+}
+
+function App({u}){
+  const condos=useLista(()=>collection(db,'condominios')), ctos=useLista(()=>collection(db,'ctos'))
+  const logs=useLista(()=>query(collection(db,'historico'),orderBy('em','desc'),limit(100)))
+  const [tela,setTela]=useState({t:'inicio'}),[form,setForm]=useState(null),[busca,setBusca]=useState(''),[on,setOn]=useState(navigator.onLine)
+  useEffect(()=>{const f=()=>setOn(navigator.onLine);addEventListener('online',f);addEventListener('offline',f);return()=>{removeEventListener('online',f);removeEventListener('offline',f)}},[])
+  const ir=(t,id,n)=>{setForm(null);setTela({t,id,n})}
+  const adm=u.papel==='admin', condo=condos.find(c=>c.id===tela.id), cto=ctos.find(c=>c.id===tela.id)
+  const todas=ctos.flatMap(portas), ocup=todas.filter(p=>p.status==='ocupada').length, livres=todas.filter(p=>p.status==='livre').length
+  const pct=todas.length?Math.round(ocup*100/todas.length):0
+  const nomeCondo=id=>condos.find(c=>c.id===id)?.nome||''
+  const Item=({onClick,titulo,sub})=><button className="card" onClick={onClick}><b>{titulo}</b><div className="text-sm font-normal text-slate-500">{sub}</div></button>
+  const itemCto=c=><Item key={c.id} onClick={()=>ir('cto',c.id)} titulo={c.codigo+' · '+nomeCondo(c.condId)} sub={`${portas(c).filter(p=>p.status==='livre').length} livres, ${portas(c).filter(p=>p.status==='ocupada').length} ocupadas · ${c.local||''}`}/>
+  const itemCondo=c=><Item key={c.id} onClick={()=>ir('condo',c.id)} titulo={c.nome} sub={`${c.endereco}, ${c.numero||'s/n'} · ${c.cidade||''}`}/>
+  const Log=l=><div key={l.id} className="card text-sm">{l.texto}<div className="text-slate-500">{l.tecnico} · {l.em?.toDate().toLocaleString('pt-BR')||'aguardando sincronização'}</div></div>
+  const mapa=o=>o.lat&&<a className="block text-blue-800 underline" target="_blank" href={`https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}`}>Abrir no Google Maps</a>
+  // Sem await: offline, a gravação fica na fila e o formulário não trava
+  const gravar=(col,atual,f,rotulo)=>{const {id,hist,portas,...d}=f;salvar(u,col,atual?.id,d,(atual?'Editou ':'Criou ')+rotulo).catch(falha);setForm(null)}
+  const apagar=(col,o,rotulo,volta,id)=>{if(confirm('Excluir '+rotulo+'?')){excluir(u,col,o.id,'Excluiu '+rotulo).catch(falha);ir(volta,id)}}
+  const q=busca.trim().toLowerCase(), tem=(...v)=>v.join(' ').toLowerCase().includes(q)
+  const porta=tela.t==='cto'&&cto&&tela.n?portas(cto)[tela.n-1]:null
+  const mudar=(dados)=>salvarPorta(u,cto.id,porta.n,porta.v||0,dados).then(()=>ir('cto',cto.id)).catch(falha)
+
+  return <div className="mx-auto max-w-xl pb-24">
+    {!on&&<div className="bg-yellow-400 p-2 text-center font-semibold">Offline: portas somente para consulta</div>}
+    <header className="flex items-center justify-between bg-blue-900 p-4 text-white"><b>Rede FTTx</b><button onClick={()=>signOut(auth)}>Sair</button></header>
+    <main className="space-y-3 p-3">
+    {tela.t==='inicio'&&<>
+      <div className="card"><div className="text-3xl font-bold">{pct}% ocupada</div><div className="my-2 h-4 overflow-hidden rounded bg-slate-200"><div className="h-full bg-red-600" style={{width:pct+'%'}}/></div>{livres} livres, {ocup} ocupadas</div>
+      <div className="grid grid-cols-2 gap-3"><div className="card">{condos.length} condomínios</div><div className="card">{ctos.length} CTOs</div></div>
+      <h2 className="font-bold">Últimos condomínios</h2>{[...condos].sort((a,b)=>(b.criado||0)-(a.criado||0)).slice(0,3).map(itemCondo)}
+      <h2 className="font-bold">Últimas alterações</h2>{logs.slice(0,5).map(Log)}</>}
+    {tela.t==='condos'&&(form?<Form campos={CONDO} onFechar={()=>setForm(null)} onSalvar={f=>gravar('condominios',null,{...f,criado:Date.now()},f.nome)}/>:<>
+      {adm&&<button className="btn w-full" onClick={()=>setForm(1)}>Novo condomínio</button>}
+      {condos.length?condos.map(itemCondo):<p>Nenhum condomínio cadastrado.</p>}</>)}
+    {tela.t==='condo'&&condo&&(form?<Form campos={form==='cto'?CTO:CONDO} inicial={form==='cto'?{}:condo} onFechar={()=>setForm(null)}
+        onSalvar={f=>form==='cto'?criarCto(u,{...f,codigo:f.codigo.trim().toUpperCase(),condId:condo.id}).then(()=>setForm(null)).catch(falha):gravar('condominios',condo,f,f.nome)}/>:<>
+      <div className="card"><h1 className="text-xl font-bold">{condo.nome}</h1>{condo.endereco}, {condo.numero} · {condo.bairro}<br/>{condo.obs}{mapa(condo)}</div>
+      {adm&&<div className="grid grid-cols-3 gap-2"><button className="btn" onClick={()=>setForm('cto')}>Nova CTO</button><button className="sec" onClick={()=>setForm('ed')}>Editar</button>
+        <button className="sec" onClick={()=>ctos.some(c=>c.condId===condo.id)?alert('Exclua as CTOs primeiro.'):apagar('condominios',condo,condo.nome,'condos')}>Excluir</button></div>}
+      {ctos.filter(c=>c.condId===condo.id).map(itemCto)}</>)}
+    {tela.t==='cto'&&cto&&(porta?(form?<Form campos={CLIENTE} inicial={porta.status==='ocupada'?porta:{data:new Date().toLocaleDateString('sv')}} onFechar={()=>setForm(null)}
+        onSalvar={({n,v,...f})=>mudar({...f,status:'ocupada'})}/>:<div className="card space-y-2">
+      <h2 className="text-xl font-bold">Porta {porta.n}: {NOME[porta.status]}</h2>
+      {porta.status==='ocupada'?<>{[...CLIENTE,['tecnico','Técnico']].map(([k,r])=><p key={k}><b>{r}:</b> {porta[k]}</p>)}
+        <button className="btn w-full" onClick={()=>setForm(1)}>Editar cliente</button>
+        <button className="sec w-full" onClick={()=>confirm('Remover o cliente e liberar a porta?')&&mudar({status:'livre'})}>Remover cliente</button></>
+      :<><button className="btn w-full" onClick={()=>setForm(1)}>Cadastrar cliente</button>
+        {['livre','reservada','manutencao','desativada'].filter(s=>s!==porta.status).map(s=><button key={s} className="sec w-full" onClick={()=>mudar({status:s})}>Marcar: {NOME[s]}</button>)}</>}
+      <button className="w-full" onClick={()=>ir('cto',cto.id)}>Voltar</button></div>)
+    :form?<Form campos={CTO} inicial={cto} onFechar={()=>setForm(null)} onSalvar={f=>portas(cto).length>+f.capacidade&&Object.keys(cto.portas).some(n=>+n>+f.capacidade&&cto.portas[n].status!=='livre')?alert('Há portas em uso acima dessa capacidade.'):gravar('ctos',cto,f,f.codigo)}/>:<>
+      <div className="card"><h1 className="text-xl font-bold">{cto.codigo}</h1>{nomeCondo(cto.condId)} · {cto.local}{mapa(cto)}</div>
+      <div className="grid grid-cols-2 gap-2">{portas(cto).map(p=><button key={p.n} className={'text-left text-white '+COR[p.status]} onClick={()=>ir('cto',cto.id,p.n)}>{String(p.n).padStart(2,'0')} {NOME[p.status]}<div className="truncate text-sm font-normal">{p.nome}</div></button>)}</div>
+      {adm&&<div className="grid grid-cols-2 gap-2"><button className="sec" onClick={()=>setForm(1)}>Editar CTO</button><button className="sec" onClick={()=>portas(cto).some(p=>p.status==='ocupada')?alert('Remova os clientes primeiro.'):apagar('ctos',cto,cto.codigo,'condo',cto.condId)}>Excluir CTO</button></div>}</>)}
+    {tela.t==='busca'&&<><input placeholder="Condomínio, endereço, CTO, cliente ou código" value={busca} onChange={e=>setBusca(e.target.value)}/>
+      {q&&<>{condos.filter(c=>tem(c.nome,c.endereco,c.bairro)).map(itemCondo)}
+      {ctos.filter(c=>tem(c.codigo,nomeCondo(c.condId))).map(itemCto)}
+      {ctos.flatMap(c=>portas(c).filter(p=>p.status==='ocupada'&&tem(p.nome,p.codigo)).map(p=><Item key={c.id+p.n} onClick={()=>ir('cto',c.id,p.n)} titulo={p.nome+' ('+p.codigo+')'} sub={`${nomeCondo(c.condId)} · ${c.codigo} · porta ${p.n}`}/>))}</>}</>}
+    {tela.t==='hist'&&logs.map(Log)}
+    </main>
+    <nav className="fixed inset-x-0 bottom-0 grid grid-cols-4 border-t bg-white">{[['inicio','Início'],['condos','Condomínios'],['busca','Pesquisa'],['hist','Histórico']].map(([t,r])=><button key={t} className={'text-sm '+(tela.t===t?'text-blue-800':'text-slate-500')} onClick={()=>ir(t)}>{r}</button>)}</nav>
+  </div>
+}
+
+function Raiz(){
+  const [u,setU]=useState(undefined)
+  useEffect(()=>{let parar;const fim=onAuthStateChanged(auth,a=>{parar?.();if(!a)return setU(null)
+    parar=onSnapshot(doc(db,'usuarios',a.uid),s=>setU(s.data()?.ativo?{uid:a.uid,...s.data()}:false),falha)});return()=>{fim();parar?.()}},[])
+  if(u===undefined)return <p className="p-6">Carregando…</p>
+  if(u===false)return <div className="p-6">Usuário sem acesso. <button onClick={()=>signOut(auth)}>Sair</button></div>
+  if(u)return <App u={u}/>
+  return <form className="mx-auto max-w-sm space-y-3 p-6" onSubmit={e=>{e.preventDefault();const f=e.target;signInWithEmailAndPassword(auth,f.email.value,f.senha.value).catch(()=>alert('Não foi possível entrar.'))}}>
+    <h1 className="text-2xl font-bold text-blue-900">Rede FTTx</h1><input name="email" type="email" placeholder="E-mail" required/><input name="senha" type="password" placeholder="Senha" required/><button className="btn w-full">Entrar</button></form>
+}
+createRoot(document.getElementById('root')).render(<Raiz/>)
+
+</script></body></html>
