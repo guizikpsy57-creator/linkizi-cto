@@ -1,1 +1,1 @@
-# linkizi-cto
+# linkizi-cto ok
